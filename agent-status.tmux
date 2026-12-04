@@ -61,6 +61,19 @@ if [ "$agent_major" -lt 3 ] ||
 fi
 
 agent_hook='pane-title-changed[4721]'
+agent_bell_hook='alert-bell[4721]'
+
+# Remove the bell-jump key this plugin bound last time, if it still is ours.
+agent_unbind_jump() {
+    agent_bound_key=$(agent_tmux show-options -gqv @agent-status-internal-bell-jump-binding)
+    [ -n "$agent_bound_key" ] || return 0
+    if agent_tmux list-keys -T prefix 2>/dev/null |
+        awk -v k="$agent_bound_key" \
+            '$2 == "-T" && $3 == "prefix" && $4 == k && /bell-jump\.sh/ { found = 1 } END { exit !found }'; then
+        agent_tmux unbind-key -T prefix "$agent_bound_key"
+    fi
+    agent_tmux set-option -gu @agent-status-internal-bell-jump-binding
+}
 agent_relay_token='#{E:@agent-status-internal-relay-title}'
 
 # Remote relay, inner side: publish agent activity in the terminal title for
@@ -105,7 +118,12 @@ if [ -n "$agent_uninstall" ]; then
     . "$agent_dir/scripts/preset.sh"
     agent_apply_preset none
     agent_relay_stop
+    agent_unbind_jump
     agent_tmux set-hook -gu "$agent_hook"
+    agent_tmux set-hook -gu "$agent_bell_hook"
+    agent_tmux list-windows -a -F '#{window_id}' | while IFS= read -r agent_window; do
+        agent_tmux set-option -wu -t "$agent_window" @agent-status-internal-bell-order 2>/dev/null || :
+    done
     agent_tmux show-options -g | sed -n 's/^\(@agent-status-[^ ]*\).*/\1/p' |
         while IFS= read -r agent_name; do
             agent_tmux set-option -gu "$agent_name"
@@ -160,6 +178,15 @@ for agent_value in "$agent_relay" "$agent_relay_count"; do
         *) agent_warn '@agent-status-relay and @agent-status-relay-count must be on or off'; exit 1 ;;
     esac
 done
+agent_jump_key=$(agent_input @agent-status-bell-jump-key '')
+agent_jump_order=$(agent_input @agent-status-bell-jump-order newest)
+case "$agent_jump_order" in
+    newest|oldest) ;;
+    *) agent_warn '@agent-status-bell-jump-order must be newest or oldest'; exit 1 ;;
+esac
+case "$agent_jump_key" in
+    *[[:space:]]*) agent_warn '@agent-status-bell-jump-key must not contain spaces'; exit 1 ;;
+esac
 agent_running_icon=$(agent_input @agent-status-running-icon "$agent_running_glyph")
 agent_bell_icon=$(agent_input @agent-status-bell-icon "$agent_bell_glyph")
 agent_stale_icon=$(agent_input @agent-status-stale-icon "$agent_stale_glyph")
@@ -246,6 +273,23 @@ else
             [ -n "$agent_pane" ] || continue
             agent_tmux set-option -pu -t "$agent_pane" @agent-status-internal-title-busy 2>/dev/null || :
         done
+fi
+
+# Number each bell as it rings, so the jump key can find the newest or oldest
+# unread one. tmux runs the hook with the ringing window as its target.
+agent_tmux set-hook -g "$agent_bell_hook" "set-option -gF @agent-status-internal-bell-seq '#{e|+:#{@agent-status-internal-bell-seq},1}' ; set-option -wF @agent-status-internal-bell-order '#{@agent-status-internal-bell-seq}'"
+
+# Jump to an unread bell. The command is a shell string for run-shell, which
+# also expands formats, so quote for the shell and double any '#'.
+agent_shell_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g; s/#/##/g")"
+}
+agent_unbind_jump
+if [ -n "$agent_jump_key" ]; then
+    agent_jump_bin=$(command -v "$agent_bin" 2>/dev/null || printf '%s' "$agent_bin")
+    agent_tmux bind-key -T prefix "$agent_jump_key" run-shell \
+        "$(agent_shell_quote "$agent_dir/scripts/bell-jump.sh") $(agent_shell_quote "$agent_jump_bin") $(agent_shell_quote "$agent_socket") #{q:client_name} $agent_jump_order"
+    agent_tmux set-option -g @agent-status-internal-bell-jump-binding "$agent_jump_key"
 fi
 
 # Shared functions and socket selection stay in this process.

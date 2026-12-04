@@ -159,15 +159,20 @@ tmux status refresh. An interval of five seconds is a reasonable starting
 point; it is not a background polling process added by this plugin.
 
 `monitor-bell on` and `bell-action any` enable the native bell behavior used
-by the examples. Transient messages are separate from persistent tab flags:
+by the examples. Keep pane drawing active while forwarding bells:
 
 ```tmux
-set -g visual-bell on
-set -g display-time 1500
+set -g visual-bell off
 ```
 
-`display-time` controls tmux messages in milliseconds, not the lifetime of
-unread bell icons. These settings affect other tmux messages too.
+This leaves unread tab and corner bell indicators enabled. `visual-bell on`
+and `both` show a temporary message that pauses pane drawing until it clears;
+the application continues running. `on` also stops forwarding BEL to the
+outer terminal, while `both` forwards it.
+
+`display-time` controls tmux message duration in milliseconds, not the
+lifetime of unread bell icons. A value of `0` keeps the message visible until
+a key is pressed; it does not disable messages.
 
 For nested tmux and SSH, see [the nested setup](../examples/nested-tmux.md).
 Sound, dock indicators, desktop notifications, and full-window visual effects

@@ -164,6 +164,24 @@ These effects are separate from the plugin's small tab and corner icons:
 | Persistent highlighted tab | Plugin preset, or your manual tab styles |
 | Full-window border, sound, or dock attention | Your terminal app |
 
+If the message says “Bell in window …” and the pane looks frozen until it
+clears, tmux has paused drawing. The application continues running and tmux
+still receives its output. `visual-bell on` and `both` cause this pause.
+
+Run these commands inside the tmux layer displaying the message:
+
+```sh
+tmux set-option -g visual-bell off
+tmux set-option visual-bell off
+```
+
+The second command handles an override on the current session. For a
+persistent setting, put `set -g visual-bell off` after theme and plugin
+initialization in that server's `.tmux.conf`, and remove conflicting session
+overrides. Bells still reach the outer terminal, and the plugin's unread tab
+and corner indicators remain enabled. With nested tmux, check both layers.
+Do not set `display-time 0`: that keeps the message until a key is pressed.
+
 For example, Ghostty's `bell-features = no-border` disables its bell border.
 If you already configure `bell-features`, add `no-border` to that list.
 This does not disable tmux's tab and corner indicators.
@@ -172,8 +190,8 @@ This does not disable tmux's tab and corner indicators.
 
 Both layers have their own bell flags. A visual message in the inner layer
 does not guarantee the bell was forwarded to the outer layer. See
-[nested-tmux.md](../examples/nested-tmux.md) for `visual-bell both` and a
-step-by-step test.
+[nested-tmux.md](../examples/nested-tmux.md) for forwarding bells without
+pausing pane drawing.
 
 Remote jobs keep running when SSH disconnects, but the plugin cannot deliver
 a real-time desktop notification through a disconnected terminal.

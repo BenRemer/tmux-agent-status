@@ -683,6 +683,43 @@ class Integration(unittest.TestCase):
         self.s.tm("respawn-pane", "-k", "-t", a, "sleep 300")
         self.assertEqual("0", self.s.eval(a, "#{E:@agent-status-window-busy}"))
 
+    def test_detached_jobs_survive_turn_and_clear_independently(self):
+        pane = self.s.agent()
+        self.s.load("compact")
+        self.s.busy(pane)
+        env = dict(self.s.env, TMUX=f"{self.s.socket},1,0", TMUX_PANE=pane)
+        helper = str(ROOT / "scripts" / "track-job")
+        jobs = [subprocess.Popen(["sleep", "60"]) for _ in range(2)]
+
+        def wait_for_count(count):
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                tokens = self.s.eval(pane, "#{@agent-status-job-commands}")
+                if tokens.count("=codex/") == count:
+                    return
+                time.sleep(.05)
+            self.fail(f"expected {count} tracked jobs, got {tokens!r}")
+
+        try:
+            for job in jobs:
+                subprocess.run([sys.executable, helper, str(job.pid)], env=env, check=True)
+            wait_for_count(2)
+            self.s.busy(pane, False)
+            self.assertEqual("⚙", self.s.eval(pane, PUBLIC))
+            self.assertEqual("1", self.s.eval(pane, "#{E:@agent-status-internal-relay-busy-total}"))
+            jobs[0].terminate()
+            jobs[0].wait(timeout=3)
+            wait_for_count(1)
+            self.assertEqual("⚙", self.s.eval(pane, PUBLIC))
+            jobs[1].kill()
+            jobs[1].wait(timeout=3)
+            wait_for_count(0)
+            self.assertEqual("", self.s.eval(pane, PUBLIC))
+        finally:
+            for job in jobs:
+                job.kill()
+                job.wait()
+
     def test_antigravity_title_adapter(self):
         a = self.s.agent(name="agy")
         client = self.s.attach("B:0")
@@ -1024,6 +1061,34 @@ class Integration(unittest.TestCase):
         self.s.attach("A:1")
         self.assertEqual("0", self.s.eval(a, "#{E:@agent-status-window-bell}"))
 
+    def test_bell_indicators_and_forwarding_do_not_pause_pane_output(self):
+        # The documented setup must keep drawing without waiting for the
+        # message timeout or a key press, including when used as an inner tmux.
+        self.s.tm("set-option", "-g", "visual-bell", "off")
+        self.s.tm("set-option", "-g", "display-time", "60000")
+        self.s.load("compact")
+        current = self.s.agent("A:1")
+        notifier = self.s.agent("A:2")
+        client = self.s.attach("A:1")
+        output = self.s.clients[-1][3]
+        for index, pane in enumerate((notifier, current)):
+            with self.subTest(pane=pane):
+                start = len(output)
+                marker = f"OUTPUT_AFTER_BELL_{index}"
+                self.s.emit(pane, "\a")
+                self.s.emit(current, f"\r\n{marker}\r\n")
+                deadline = time.monotonic() + 2
+                while marker.encode() not in output[start:] and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertIn(marker, self.s.tm("capture-pane", "-p", "-t", current))
+                self.assertIn(marker.encode(), output[start:])
+                sent = re.sub(rb"\x1b\][^\x07]*\x07", b"", bytes(output[start:]))
+                self.assertIn(b"\a", sent)
+                self.assertNotIn(b"Bell in ", sent)
+        self.assertEqual(BELL, self.s.eval(notifier, PUBLIC))
+        self.s.emit("B:0", "\a")
+        self.assertIn(BELL, self.s.eval(current, OTHER, client))
+
     def test_corner_restores_neighboring_text_style_in_terminal(self):
         a = self.s.agent()
         c = self.s.attach("B:0")
@@ -1135,6 +1200,52 @@ class Integration(unittest.TestCase):
         self.assertEqual("1", self.s.eval("B:1", "#{E:@agent-status-window-bell}"))
         self.s.tm("switch-client", "-c", ca, "-t", "A:1")
         self.assertEqual("0", self.s.eval("B:1", "#{E:@agent-status-window-bell}"))
+
+    def test_bell_jump_key_follows_configured_order(self):
+        a1 = self.s.agent()
+        a2 = self.s.agent("A:2")
+        b1 = self.s.agent("B:1")
+        client = self.s.attach("A:0")
+        self.s.tm("set-option", "-g", "@agent-status-bell-jump-key", "B")
+        self.s.load()
+        self.assertIn("bell-jump.sh", self.s.tm("list-keys", "-T", "prefix", "B"))
+        for pane in (a2, b1, a1):
+            self.s.emit(pane, "\a")
+        where = lambda: self.s.tm("display-message", "-p", "-c", client,
+                                  "#{session_name}:#{window_index}")
+        press = lambda: self.s.tm("send-keys", "-K", "-c", client, "C-b", "B")
+        # Newest first, across sessions, then each older bell in turn.
+        for expected in ("A:1", "B:1", "A:2"):
+            press()
+            for _ in range(50):
+                if where() == expected:
+                    break
+                time.sleep(.02)
+            self.assertEqual(expected, where())
+        press()
+        time.sleep(.2)
+        self.assertEqual("A:2", where())
+        # Oldest first, and a key change releases the previous key.
+        self.s.tm("switch-client", "-c", client, "-t", "A:0")
+        for pane in (a2, b1, a1):
+            self.s.emit(pane, "\a")
+        self.s.tm("set-option", "-g", "@agent-status-bell-jump-order", "oldest")
+        self.s.tm("set-option", "-g", "@agent-status-bell-jump-key", "J")
+        self.s.load()
+        self.assertEqual("", self.s.tm("list-keys", "-T", "prefix", "B", check=False))
+        self.s.tm("send-keys", "-K", "-c", client, "C-b", "J")
+        for _ in range(50):
+            if where() == "A:2":
+                break
+            time.sleep(.02)
+        self.assertEqual("A:2", where())
+        r = subprocess.run([str(ROOT / "agent-status.tmux"), "--socket", self.s.socket,
+                            "--uninstall"], env=self.s.env, capture_output=True, text=True,
+                           timeout=10)
+        self.assertEqual(0, r.returncode, r.stderr)
+        self.assertEqual("", self.s.tm("list-keys", "-T", "prefix", "J", check=False))
+        self.assertNotIn("[4721]", self.s.tm("show-hooks", "-g", "alert-bell"))
+        self.assertEqual("", self.s.eval(a1, "#{@agent-status-internal-bell-order}"))
 
 
 if __name__ == "__main__":

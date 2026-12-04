@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Keep an agent pane busy for the lifetime of a launcher-supplied PID."""
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+
+
+OPTION = '@agent-status-job-commands'
+
+
+def process_start(pid):
+    # A zombie has already exited. Check the start time as well as the PID so
+    # an unrelated process that reuses the PID cannot keep the cog on.
+    result = subprocess.run(['ps', '-p', pid, '-o', 'lstart=', '-o', 'stat='],
+                            stdout=subprocess.PIPE, env=dict(os.environ, LC_ALL='C'))
+    fields = result.stdout.decode().strip().rsplit(None, 1)
+    if result.returncode == 0 and len(fields) == 2 and 'Z' not in fields[1]:
+        return fields[0]
+    return None
+
+
+def watch(tmux, socket, pane, pid, command):
+    # Inspect processes from the tmux server. An agent sandbox can allow
+    # its tmux socket while restricting ps in the launcher's environment.
+    start = process_start(pid)
+    if not start:
+        return
+    # Each watcher owns one token. tmux appends and removes tokens on its
+    # server thread, even when two processes in one pane exit together.
+    prefix = [tmux, '-S', socket, 'set-option', '-p', '-t', pane]
+    token = f'/{os.getpid()}={command}/'
+    subprocess.run(prefix + ['-a', OPTION, token], check=True)
+    try:
+        while True:
+            time.sleep(1)
+            if process_start(pid) != start:
+                break
+    finally:
+        subprocess.run(prefix + ['-F', OPTION, f'#{{s|/{os.getpid()}=[^/]*/||:{OPTION}}}'])
+
+
+def register(pid):
+    pane = os.environ.get('TMUX_PANE', '')
+    socket = os.environ.get('TMUX', '').rsplit(',', 2)[0]
+    tmux = shutil.which('tmux')
+    if not (socket and tmux and re.fullmatch(r'%[0-9]+', pane)):
+        return
+    target = [tmux, '-S', socket]
+    command = subprocess.check_output(target + ['display-message', '-p', '-t', pane,
+        '#{?#{E:@agent-status-internal-pane},#{pane_current_command},}'], universal_newlines=True).strip()
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+', command):
+        return
+    # tmux owns the watcher so killing the launcher's process group cannot
+    # also kill its cleanup. Quote for both the tmux format and the shell.
+    args = [sys.executable, os.path.abspath(__file__), '--watch', tmux, socket,
+            pane, pid, command]
+    shell_command = 'exec ' + ' '.join(shlex.quote(arg) for arg in args).replace('#', '##')
+    subprocess.run(target + ['run-shell', '-b', '-t', pane, shell_command], check=True)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) == 7 and sys.argv[1] == '--watch':
+        watch(*sys.argv[2:])
+    elif len(sys.argv) == 2 and re.fullmatch(r'[1-9][0-9]*', sys.argv[1]):
+        register(sys.argv[1])
+    else:
+        sys.exit('usage: track-job PID')

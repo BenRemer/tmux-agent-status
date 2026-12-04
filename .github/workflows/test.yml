@@ -54,7 +54,7 @@ jobs:
           make -j2
           echo "TMUX_BIN=$PWD/tmux" >> "$GITHUB_ENV"
       - name: Shell lint
-        run: shellcheck -x -s sh agent-status.tmux scripts/preset.sh
+        run: shellcheck -x -s sh agent-status.tmux scripts/preset.sh scripts/bell-jump.sh
       - name: Integration tests
         shell: bash
         run: |

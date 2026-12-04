@@ -50,6 +50,7 @@ set -g @plugin 'benremer/tmux-agent-status'
 set -g @agent-status-preset 'compact'
 set -g monitor-bell on
 set -g bell-action any
+set -g visual-bell off
 ```
 
 Press **prefix + I** to install with [TPM](https://github.com/tmux-plugins/tpm).
@@ -69,11 +70,16 @@ Add this near the end of `~/.tmux.conf`, after your theme:
 set -g @agent-status-preset 'compact'
 set -g monitor-bell on
 set -g bell-action any
+set -g visual-bell off
 run-shell '~/.tmux/plugins/tmux-agent-status/agent-status.tmux'
 ```
 
 Reload with `tmux source-file ~/.tmux.conf`, then set up your agent below.
 Existing sessions can stay running.
+
+`visual-bell off` forwards bells without tmux's temporary “Bell in window”
+message, which pauses pane drawing until it clears. Tab and corner bell
+indicators still work. Use this setting in each layer when nesting tmux.
 
 ## Set up your agent
 
@@ -94,6 +100,19 @@ tab's bell itself when the spinner goes away. That is the
 Nothing to set up. Codex's default terminal title includes `activity`, and the
 plugin uses its busy spinner for both the running cog and the completion bell.
 If you customize Codex's title items, keep `activity`.
+
+For a shell job that continues after the turn, add the following to the
+job's launcher. `$$` must be the PID of the script that stays alive for
+the entire job. Run it on the host that owns the agent pane.
+
+```sh
+tracker="$HOME/.tmux/plugins/tmux-agent-status/scripts/track-job"
+if [ -x "$tracker" ]; then "$tracker" "$$" || :; fi
+```
+
+The tracker requires Python 3.6+ and the pane's `TMUX` and `TMUX_PANE`
+environment variables. Each registered job keeps the pane busy until it
+exits. Completion bells still follow the agent's turn.
 
 Codex has its own bell setting, `notification_method = "bel"` under `[tui]`
 in `~/.codex/config.toml`. You don't need it with this plugin. If you have it
@@ -207,6 +226,21 @@ Turn it off with `set -g @agent-status-completion-bell off`, for example if
 your agent already rings its own bell at completion. Claude's adapter rings
 its own bell, so this setting does not affect Claude.
 
+### Jump to a bell
+
+Bind a key to switch to the window whose unread bell rang most recently, in
+any session:
+
+```tmux
+set -g @agent-status-bell-jump-key 'B'   # prefix + B
+```
+
+Visiting a window clears its bell, so pressing the key again goes to the next
+most recent bell. Set `@agent-status-bell-jump-order 'oldest'` to visit the
+bell that has waited longest first instead. With no unread bells, tmux shows a
+short message. No key is bound unless you set one. The key always follows
+the prefix. See the [bell-jump example](examples/bell-jump.conf).
+
 ### Remote tmux over SSH
 
 If your agents run in a tmux on another machine, the SSH tab on your local
@@ -291,7 +325,8 @@ set -g status-right '#{E:@agent-status-other}'
 For an existing layout, insert the tokens rather than replacing whole lines.
 Tokens include spacing and are empty when idle.
 [Manual accents](examples/dark-theme.conf) and a
-[session-picker example](examples/session-picker.conf) are included.
+[session-picker example](examples/session-picker.conf) are included, plus a
+[bell-jump example](examples/bell-jump.conf).
 
 ## Across sessions
 
@@ -333,6 +368,8 @@ Set options before the plugin loads, then reload to apply them.
 | `@agent-status-completion-bell` | `on`; rings a tab's bell when its agent's busy title turns idle |
 | `@agent-status-viewed-bell-seconds` | `10`; in the window tmux is showing, an agent's finished turn rings only if it lasted at least this long, so a startup spinner doesn't flash the screen. Lower it when tmux runs nested and the outer tmux may be showing another tab. `0` always rings. |
 | `@agent-status-followup-bell-seconds` | `30`; Claude adapter: a turn Claude starts on its own after a background task finishes rings only if it ends at least this long after the previous turn. `0` always rings. |
+| `@agent-status-bell-jump-key` | Empty (no binding); a key that switches to an unread bell, pressed after the prefix, e.g. `B` |
+| `@agent-status-bell-jump-order` | `newest`; which unread bell the jump key visits first, `newest` or `oldest` |
 | `@agent-status-stale-icon` | From `@agent-status-icons`: a broken link (U+F127, `nf-fa-chain_broken`), or ⚠ for `emoji` |
 | `@agent-status-stale-style` | Inherit in manual mode; muted red in compact mode |
 | `@agent-status-relay` | `off`; on a remote tmux, publish its agents to the local tmux over SSH |
@@ -365,8 +402,8 @@ To uninstall, run this **while the plugin is still installed**:
 tmux run-shell '~/.tmux/plugins/tmux-agent-status/agent-status.tmux --uninstall'
 ```
 
-It restores your window and status formats and removes the completion-bell
-hook and every `@agent-status-*` option, without restarting tmux. Then remove
+It restores your window and status formats, removes the completion-bell and
+bell-order hooks and the bell jump key, and every `@agent-status-*` option, without restarting tmux. Then remove
 the plugin's lines from `~/.tmux.conf`, plus any tokens you placed manually.
 If you installed the Claude adapter, remove its symlink and restart Claude.
 
