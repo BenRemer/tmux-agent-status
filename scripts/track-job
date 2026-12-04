@@ -46,7 +46,8 @@ def watch(tmux, socket, pane, pid, command):
 def register(pid):
     pane = os.environ.get('TMUX_PANE', '')
     socket = os.environ.get('TMUX', '').rsplit(',', 2)[0]
-    tmux = shutil.which('tmux')
+    # TMUX_BIN names the server's own binary when it is not the tmux on PATH.
+    tmux = shutil.which(os.environ.get('TMUX_BIN') or 'tmux')
     if not (socket and tmux and re.fullmatch(r'%[0-9]+', pane)):
         return
     target = [tmux, '-S', socket]
